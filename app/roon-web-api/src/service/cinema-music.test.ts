@@ -1,6 +1,7 @@
 import { roon } from "@infrastructure";
 import type { RoonApiBrowseOptions } from "@model";
 import {
+  applyQueueChanges,
   browseCinemaMusic,
   captureCinemaQueue,
   importCinemaMusic,
@@ -221,6 +222,106 @@ describe("Cinema music selections", () => {
       .mockReturnValue({ queue_items_remaining: 400 } as never);
     await expect(captureCinemaQueue("living")).rejects.toThrow("250 of 400");
     expect(unsubscribe).toHaveBeenCalledTimes(1);
+  });
+
+  describe("Play From Here", () => {
+    const trackPath: CinemaMusicPath = {
+      ...path,
+      steps: [...path.steps, { title: "2. Song", subtitle: "Artist", imageKey: "cover", index: 2 }],
+    };
+    const entry = (id: number, line1 = "Song") =>
+      ({ queue_item_id: id, three_line: { line1, line2: "Artist", line3: "Album" } }) as never;
+    let queueCallback: ((status: string, body: unknown) => void) | undefined;
+    let playFromHere: jest.Mock;
+    let shuffle: boolean;
+    let added: unknown[];
+
+    beforeEach(() => {
+      count = 3;
+      shuffle = false;
+      // Every album row is titled "Song", so only its position identifies it.
+      added = [entry(10), entry(11), entry(12)];
+      playFromHere = jest.fn().mockResolvedValue({});
+      jest.mocked(roon.server).mockResolvedValue({
+        services: {
+          RoonApiTransport: {
+            zone_by_zone_id: () => ({ zone_id: "living", settings: { shuffle } }),
+            play_from_here: playFromHere,
+            subscribe_queue: (_zone: unknown, _limit: number, callback: (status: string, body: unknown) => void) => {
+              queueCallback = callback;
+              // The room was already playing this song: its old entry must not be chosen.
+              callback("Subscribed", { items: [entry(1), entry(2, "Other")] });
+              return { unsubscribe };
+            },
+          },
+        },
+      } as never);
+      const browse = required(jest.mocked(roon.browse).getMockImplementation());
+      jest.mocked(roon.browse).mockImplementation(async (options) => {
+        const result = await browse(options);
+        if ((options as RoonApiBrowseOptions).item_key === "Play Now") {
+          queueCallback?.("Changed", {
+            changes: [
+              { operation: "remove", index: 0, count: 2 },
+              { operation: "insert", index: 0, items: added },
+            ],
+          });
+        }
+        return result;
+      });
+    });
+
+    test("plays the album, then jumps to the chosen track among the entries it added", async () => {
+      await performMusicAction(trackPath, "living", "Play From Here");
+      const keys = jest.mocked(roon.browse).mock.calls.map(([input]) => (input as RoonApiBrowseOptions).item_key);
+      expect(keys.filter((key) => ["play-album", "Play Now", "track-1"].includes(key ?? ""))).toEqual([
+        "track-1",
+        "play-album",
+        "Play Now",
+      ]);
+      expect(playFromHere).toHaveBeenCalledWith(expect.objectContaining({ zone_id: "living" }), "11");
+      expect(unsubscribe).toHaveBeenCalledTimes(1);
+    });
+
+    test("finds the track's only copy when shuffle reorders the album", async () => {
+      shuffle = true;
+      const middle = { ...path, steps: [...path.steps, { title: "2. Middle", index: 2 }] };
+      const load = required(jest.mocked(roon.load).getMockImplementation());
+      jest.mocked(roon.load).mockImplementation(async (options) => {
+        const page = await load(options);
+        page.items = page.items.map((item) =>
+          item.item_key === "track-1"
+            ? { ...item, title: "2. Middle", subtitle: undefined, image_key: undefined }
+            : item
+        );
+        return page;
+      });
+      added = [entry(20), entry(21, "Middle"), entry(22)].reverse();
+      await performMusicAction(middle, "living", "Play From Here");
+      expect(playFromHere).toHaveBeenCalledWith(expect.anything(), "21");
+    });
+
+    test("is offered only for an album's tracks, and an album alone cannot use it", async () => {
+      expect((await browseCinemaMusic(trackPath)).playsFromHere).toBe(true);
+      expect((await browseCinemaMusic(path)).playsFromHere).toBeUndefined();
+      await expect(performMusicAction(path, "living", "Play From Here")).rejects.toThrow("track on an album");
+      expect(
+        jest.mocked(roon.browse).mock.calls.some(([input]) => (input as RoonApiBrowseOptions).item_key === "Play Now")
+      ).toBe(false);
+      expect(playFromHere).not.toHaveBeenCalled();
+    });
+
+    test("inserted queue entries keep the entries after them", () => {
+      expect(
+        applyQueueChanges(
+          [entry(1), entry(2)],
+          [
+            { operation: "insert", index: 1, items: [entry(3)] },
+            { operation: "remove", index: 0, count: 1 },
+          ]
+        ).map((item) => item.queue_item_id)
+      ).toEqual([3, 2]);
+    });
   });
 
   test("validates persisted routes without accepting arbitrary hierarchies or indices", () => {
