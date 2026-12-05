@@ -46,6 +46,16 @@ export interface CinemaMusicPage {
   items: CinemaMusicItem[];
 }
 
+const searchAttempts = 4;
+const searchRetryMs = 200;
+const noResults = (items: Item[]) => items.length === 1 && /^no results$/i.test(items[0].title);
+
+class MissingStep extends Error {
+  constructor(title: string) {
+    super(`“${title}” has changed or is unavailable. Choose it again in Add music.`);
+  }
+}
+
 /** Each operation has its own browse session. No action rows are executed here. */
 class MusicBrowser {
   readonly options: RoonApiBrowseOptions;
@@ -97,7 +107,26 @@ class MusicBrowser {
     return result.list;
   }
 
+  /**
+   * Roon's search sometimes answers "No Results", or leaves out whole groups,
+   * for a query it answered in full a moment earlier: about one search in seven.
+   * A search is therefore asked again before its music is reported as changed.
+   * Other hierarchies answer consistently and fail at once.
+   */
   async open(): Promise<{ list: List; items: Item[]; album?: List }> {
+    for (let attempt = 1; ; attempt++) {
+      const retry = this.path.hierarchy === "search" && attempt < searchAttempts;
+      try {
+        const opened = await this.walk();
+        if (!retry || this.path.steps.length || !noResults(opened.items)) return opened;
+      } catch (error) {
+        if (!retry || !(error instanceof MissingStep)) throw error;
+      }
+      await new Promise((resolve) => setTimeout(resolve, searchRetryMs * attempt));
+    }
+  }
+
+  private async walk(): Promise<{ list: List; items: Item[]; album?: List }> {
     let list = await this.browse();
     let items = await this.load(list);
     let album: List | undefined;
@@ -111,7 +140,7 @@ class MusicBrowser {
       const atIndex = items.at(step.index);
       const candidates = items.filter(matches);
       const item = atIndex && matches(atIndex) ? atIndex : candidates.length === 1 ? candidates[0] : undefined;
-      if (!item) throw new Error(`“${step.title}” has changed or is unavailable. Choose it again in Add music.`);
+      if (!item) throw new MissingStep(step.title);
       if (items.some((row) => row.title === "Play Album")) album = list;
       list = await this.browse(item, step.input);
       items = await this.load(list);
