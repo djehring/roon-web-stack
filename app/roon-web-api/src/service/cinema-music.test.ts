@@ -229,3 +229,76 @@ describe("Cinema music selections", () => {
     expect(() => validateMusicPath({ ...path, steps: [{ title: "Album", index: -1 }] })).toThrow();
   });
 });
+
+describe("Roon search that answers inconsistently", () => {
+  const path: CinemaMusicPath = {
+    hierarchy: "search",
+    query: "Hotel California Eagles",
+    steps: [
+      { title: "Albums", index: 1 },
+      { title: "Hotel California", subtitle: "Eagles", index: 0 },
+    ],
+  };
+  const groups = [
+    { title: "Hotel California", subtitle: "Eagles", item_key: "top", hint: "list" },
+    { title: "Albums", subtitle: "2 Results", item_key: "albums", hint: "list" },
+    { title: "Tracks", subtitle: "9 Results", item_key: "tracks", hint: "list" },
+  ];
+  const pages: Record<string, { title: string; subtitle?: string; item_key: string; hint: string }[]> = {
+    albums: [{ title: "Hotel California", subtitle: "Eagles", item_key: "album", hint: "list" }],
+    album: [
+      { title: "Play Album", item_key: "play-album", hint: "action_list" },
+      { title: "1. Hotel California", subtitle: "Eagles", item_key: "track", hint: "action_list" },
+    ],
+  };
+  let emptySearches: number;
+  let searches: number;
+  const sessions = new Map<string, string>();
+
+  beforeEach(() => {
+    searches = 0;
+    sessions.clear();
+    jest.mocked(roon.browse).mockImplementation((input) => {
+      const options = input as RoonApiBrowseOptions;
+      let level = options.item_key ?? "root";
+      if (!options.item_key) level = ++searches <= emptySearches ? "empty" : "root";
+      sessions.set(required(options.multi_session_key), level);
+      const count = level === "root" ? groups.length : level === "empty" ? 1 : pages[level].length;
+      return Promise.resolve({ action: "list", list: { level: 0, title: level, count } } as never);
+    });
+    jest.mocked(roon.load).mockImplementation((options) => {
+      const level = required(sessions.get(required(options.multi_session_key)));
+      const items =
+        level === "root" ? groups : level === "empty" ? [{ title: "No Results", item_key: "none" }] : pages[level];
+      return Promise.resolve({ list: { level: 0, title: level, count: items.length }, offset: 0, items } as never);
+    });
+  });
+
+  test("searches again when Roon briefly finds nothing", async () => {
+    emptySearches = 2;
+    const tracks = await importCinemaMusic(path, "room");
+    expect(tracks.map((track) => track.track)).toEqual(["Hotel California"]);
+    expect(searches).toBe(3);
+  });
+
+  test("still reports music that stays missing", async () => {
+    emptySearches = 99;
+    await expect(importCinemaMusic(path, "room")).rejects.toThrow("“Albums” has changed or is unavailable");
+    expect(searches).toBe(4);
+  });
+
+  test("retries a search with no steps until it lists something", async () => {
+    emptySearches = 1;
+    const page = await browseCinemaMusic({ ...path, steps: [] });
+    expect(page.items.map((item) => item.title)).toEqual(["Hotel California", "Albums", "Tracks"]);
+    expect(searches).toBe(2);
+  });
+
+  test("does not retry browsing outside search", async () => {
+    emptySearches = 99;
+    await expect(
+      importCinemaMusic({ hierarchy: "albums", steps: [{ title: "Hotel California", index: 0 }] })
+    ).rejects.toThrow("has changed or is unavailable");
+    expect(searches).toBe(1);
+  });
+});
