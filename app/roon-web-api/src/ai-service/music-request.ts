@@ -13,7 +13,7 @@ export interface MusicRequest {
 
 type ChatClient = Pick<OpenAI, "chat">;
 
-const MUSIC_REQUEST_MODEL = "gpt-5-mini";
+const MUSIC_REQUEST_MODEL = "gpt-5.4-mini";
 
 export function musicRequestPrompt(rooms: string[]): string {
   return [
@@ -52,8 +52,8 @@ export async function interpretMusicRequest(
       { role: "system", content: musicRequestPrompt(rooms) },
       { role: "user", content: text },
     ],
-    // gpt-5-mini accepts "minimal"; openai 4.77 types only list low/medium/high.
-    reasoning_effort: "minimal" as never,
+    // The model accepts "none"; openai 4.77 types only list low/medium/high.
+    reasoning_effort: "none" as never,
     response_format: {
       type: "json_schema",
       json_schema: {

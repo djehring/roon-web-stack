@@ -25,7 +25,9 @@ test("revoked and replaced Core subscriptions cannot crash or disconnect the act
     expect(historyService().recorder.connected).toBe(true);
     lost(oldCore);
     revoked.revoke();
-    expect(() => zones(revoked.proxy, "Unsubscribed", {})).not.toThrow();
+    expect(() => {
+      zones(revoked.proxy, "Unsubscribed", {});
+    }).not.toThrow();
     expect(historyService().recorder.connected).toBe(false);
 
     const replacement = { core_id: "core" } as RoonServer;

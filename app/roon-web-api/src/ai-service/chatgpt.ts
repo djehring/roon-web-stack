@@ -602,7 +602,7 @@ export async function fetchTrackSuggestions(query: string): Promise<Track[]> {
   }
 }
 
-const TRACK_STORY_MODEL = "gpt-5-mini";
+const TRACK_STORY_MODEL = "gpt-5.4-mini";
 
 const TRACK_STORY_SYSTEM_PROMPT = `You are a music historian and expert. Write a structured story about a song for a mobile UI.
 Include these markdown headings, keeping each section concise (a short paragraph or two):
@@ -659,8 +659,8 @@ async function fetchFromOpenAI(track: Track): Promise<TrackStory> {
     model: TRACK_STORY_MODEL,
     messages: trackStoryMessages(track),
     max_completion_tokens: 2500,
-    // gpt-5-mini accepts "minimal"; openai 4.77 types only list low/medium/high.
-    reasoning_effort: "minimal" as never,
+    // The model accepts "none"; openai 4.77 types only list low/medium/high.
+    reasoning_effort: "none" as never,
   });
 
   const storyContent = response.choices[0].message.content;
@@ -699,7 +699,7 @@ export async function* streamTrackStory(track: Track): AsyncGenerator<TrackStory
     max_completion_tokens: 2500,
     stream: true,
     // Prefer fast first tokens for mobile reading.
-    reasoning_effort: "minimal" as never,
+    reasoning_effort: "none" as never,
   });
 
   let full = "";

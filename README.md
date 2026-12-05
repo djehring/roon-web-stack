@@ -88,6 +88,11 @@ need HTTPS for the microphone; the iPhone app does not.
   returns `403`. The existing `POST /api/register` path is unchanged for the
   web client.
 
+The bridge can send Now Playing changes directly to the native app's Live
+Activity through Apple, including its mirrored Watch Smart Stack card. See
+[Live Activity push setup](doc/live-activities.md) for the optional signing key
+and environment configuration.
+
 #### OpenAI (AI Music Search)
 
 Paste your OpenAI API key once in **Settings**. It is stored on the sidecar
@@ -153,7 +158,7 @@ To launch the full local bridge so API and UI rebuild when source changes:
 ```bash
 yarn dev
 ```
-That serves the Angular app from the API at `http://localhost:3000` and `https://localhost:3443`. Refresh the browser after a UI rebuild. `yarn build` / `yarn clean` in the API wipes `app/roon-web-api/bin`, including the `web` symlink `yarn dev` creates; run `yarn dev` again afterwards.
+That serves the Angular app from the API at `http://localhost:3000` and `https://localhost:3443`. Refresh the browser after a UI rebuild. API builds clean only server output and preserve the `bin/web` directory or symlink, so rebuilding the bridge keeps the web app available. An explicit `yarn clean` still removes all of `app/roon-web-api/bin`; run `yarn dev` again afterwards to restore the web link.
 
 To launch only the `backend` in watch mode:
 ```bash

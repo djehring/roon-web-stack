@@ -23,6 +23,7 @@ import {
 } from "../ai-service/chatgpt";
 import { interpretMusicRequest } from "../ai-service/music-request";
 import { Track, TrackStory } from "../ai-service/types/track";
+import { liveActivityService } from "../service/live-activities";
 import { rankRecognizedAlbums } from "../service/recognized-album-ranking";
 import { playItemByKey, searchAlbumsInLibrary } from "../service/roon-utils";
 import {
@@ -32,6 +33,7 @@ import {
 } from "../service/unmatched-tracks-analyzer";
 import { registerDiscoveryRoutes } from "./discovery-route";
 import { registerHistoryRoutes } from "./history-route";
+import { registerLiveActivityRoutes } from "./live-activity-route";
 import { registerTimeCapsuleRoutes } from "./time-capsule-route";
 
 interface ClientIdParam {
@@ -89,6 +91,7 @@ const apiRoute: FastifyPluginAsync = async (server: FastifyInstance): Promise<vo
   await registerTimeCapsuleRoutes(server);
   registerDiscoveryRoutes(server);
   await registerHistoryRoutes(server);
+  await registerLiveActivityRoutes(server);
   server.get("/version", (_: FastifyRequest, reply: FastifyReply) => {
     return reply.status(204).header("x-roon-web-stack-version", extension_version).send();
   });
@@ -123,8 +126,9 @@ const apiRoute: FastifyPluginAsync = async (server: FastifyInstance): Promise<vo
     openaiKeyStore.save(req.body.apiKey ?? "");
     return reply.status(204).send();
   });
-  server.post<{ Params: ClientIdParam }>("/:client_id/unregister", (req, reply) => {
+  server.post<{ Params: ClientIdParam }>("/:client_id/unregister", async (req, reply) => {
     const client_id = req.params.client_id;
+    await liveActivityService().remove(client_id);
     clientManager.unregister(client_id);
     return reply.status(204).send();
   });

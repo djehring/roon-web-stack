@@ -1,7 +1,8 @@
 import * as dotenv from "dotenv";
 import { writeFileSync } from "fs";
+import { catalogueReleaseDates } from "../service/catalogue-release-dates";
 import { scrapeUKChartData } from "../service/uk-chart-scraper";
-import { DiscoveryIntent, interpretDiscovery } from "./discovery-ai";
+import { DiscoveryIntent, interpretDiscovery, researchReleases } from "./discovery-ai";
 
 // Golden queries for the routing step, run against the real model:
 //   DISCOVERY_LIVE=1 yarn workspace @djehring/roon-web-api jest discovery-routing.live --coverage=false
@@ -109,5 +110,48 @@ const compare = (process.env.DISCOVERY_COMPARE ?? "").split(",").filter(Boolean)
       }
       writeFileSync(process.env.DISCOVERY_COMPARE_OUT ?? "discovery-compare.json", JSON.stringify(results, null, 1));
     }
+  });
+});
+
+// Release-date web research is a separate job with its own model and effort:
+//   DISCOVERY_RESEARCH_COMPARE="gpt-5.4-mini:low,gpt-5.4-mini:none" DISCOVERY_ROUNDS=2 \
+//     yarn workspace @djehring/roon-web-api jest discovery-routing.live --coverage=false
+// The catalogue is switched off so every date must come from the web, inside
+// the 25 seconds a "recent" search allows each batch of five.
+const researchCompare = (process.env.DISCOVERY_RESEARCH_COMPARE ?? "").split(",").filter(Boolean);
+(researchCompare.length ? describe : describe.skip)("release research model comparison", () => {
+  jest.setTimeout(3_600_000);
+  const dated: [string, string, string][] = [
+    ["Rockferry", "Duffy", "2008-03-03"],
+    ["City of Gold", "Molly Tuttle & Golden Highway", "2023-07-21"],
+    ["Old Sock", "Eric Clapton", "2013-03-12"],
+    ["The Tortured Poets Department", "Taylor Swift", "2024-04-19"],
+    ["Cowboy Carter", "Beyoncé", "2024-03-29"],
+    ["Hit Me Hard and Soft", "Billie Eilish", "2024-05-17"],
+    ["Romance", "Fontaines D.C.", "2024-08-23"],
+    ["Songs of a Lost World", "The Cure", "2024-11-01"],
+    ["GNX", "Kendrick Lamar", "2024-11-22"],
+    ["Wild God", "Nick Cave & The Bad Seeds", "2024-08-30"],
+  ];
+  test("dated albums per model and effort", async () => {
+    jest.mocked(catalogueReleaseDates).mockResolvedValue([]);
+    const lines: string[] = [];
+    for (const config of researchCompare) {
+      const [model, effort = ""] = config.split(":");
+      process.env.DISCOVERY_RESEARCH_MODEL = model;
+      process.env.DISCOVERY_RESEARCH_EFFORT = effort;
+      for (let round = 0; round < Number(process.env.DISCOVERY_ROUNDS ?? 2); round++) {
+        const began = Date.now();
+        const candidates = dated.map(([title, artist]) => ({ title, artist }));
+        const found = await researchReleases("latest albums", candidates, { recent: true }).catch(() => []);
+        const wrong = found.filter(
+          (release) => !dated.some(([title, , date]) => title === release.title && date === release.releaseDate)
+        );
+        lines.push(
+          `${config} ${String(Date.now() - began)}ms dated ${String(found.length)}/${String(dated.length)} wrong ${JSON.stringify(wrong.map((release) => [release.title, release.releaseDate]))}`
+        );
+      }
+    }
+    writeFileSync(process.env.DISCOVERY_COMPARE_OUT ?? "discovery-research-compare.txt", lines.join("\n"));
   });
 });

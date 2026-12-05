@@ -25,3 +25,4 @@ config.json
 
 # Local dev TLS certs (never commit private keys)
 /certs/*.pem
+*.p8
