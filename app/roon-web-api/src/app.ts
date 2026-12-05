@@ -8,6 +8,7 @@ import { clientManager, gracefulShutdownHook, startScheduledTasks, stopScheduled
 import apiRoute from "./route/api-route";
 import appRoute from "./route/app-route";
 import { startHistory, stopHistory } from "./service/history/service";
+import { startLiveActivities, stopLiveActivities } from "./service/live-activities";
 
 // Load environment variables.
 //
@@ -105,6 +106,7 @@ const init = async (): Promise<void> => {
     gracefulShutDownHttps.setReady();
 
     await startHistory();
+    await startLiveActivities();
     await clientManager.start();
 
     // Start scheduled tasks
@@ -114,11 +116,13 @@ const init = async (): Promise<void> => {
     process.on("SIGINT", () => {
       stopScheduledTasks();
       void stopHistory();
+      void stopLiveActivities();
     });
 
     process.on("SIGTERM", () => {
       stopScheduledTasks();
       void stopHistory();
+      void stopLiveActivities();
     });
   } catch (err: unknown) {
     if (err instanceof Error) {

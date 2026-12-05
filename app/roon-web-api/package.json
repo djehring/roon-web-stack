@@ -5,9 +5,10 @@
   "main": "bin/app.js",
   "license": "MIT",
   "scripts": {
-    "build": "yarn run clean && yarn webpack",
-    "build:debug": "yarn run clean && yarn webpack --mode=development --devtool=source-map",
+    "build": "yarn run clean:server && yarn webpack",
+    "build:debug": "yarn run clean:server && yarn webpack --mode=development --devtool=source-map",
     "clean": "rimraf bin",
+    "clean:server": "rimraf bin/app.js bin/app.js.map bin/src",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
     "kill-ports": "kill-port 3000 || true && kill-port 3443 || true",
