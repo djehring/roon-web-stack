@@ -139,6 +139,8 @@ export interface AlbumRecognitionRequest {
 export interface AlbumRecognition {
   albumTitle: string;
   artistName: string;
+  /** For classical recordings, the composer the album presents. */
+  composer?: string;
   confidence: "high" | "medium" | "low";
 }
 

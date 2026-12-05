@@ -23,6 +23,7 @@ import {
 } from "../ai-service/chatgpt";
 import { interpretMusicRequest } from "../ai-service/music-request";
 import { Track, TrackStory } from "../ai-service/types/track";
+import { rankRecognizedAlbums } from "../service/recognized-album-ranking";
 import { playItemByKey, searchAlbumsInLibrary } from "../service/roon-utils";
 import {
   analyzeUnmatchedTracks,
@@ -536,8 +537,12 @@ const apiRoute: FastifyPluginAsync = async (server: FastifyInstance): Promise<vo
           });
         }
 
-        // Search the Roon library
-        const libraryResults = await searchAlbumsInLibrary(req.params.client_id, zoneId, searchQuery);
+        // Search the Roon library, then put the album that best fits the cover
+        // first: Roon's own order favours any album sharing a word with the query.
+        const libraryResults = rankRecognizedAlbums(
+          await searchAlbumsInLibrary(req.params.client_id, zoneId, searchQuery),
+          recognition
+        );
 
         return await reply.status(200).send({
           recognition,

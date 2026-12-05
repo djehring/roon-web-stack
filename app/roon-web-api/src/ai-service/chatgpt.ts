@@ -869,11 +869,13 @@ export async function recognizeAlbumFromImage(
     const systemPrompt = `You are an expert at identifying music albums from images.
 When shown an album cover or related image, identify:
 1. The album title (exact name as it appears on streaming platforms)
-2. The artist name
-3. Your confidence level: "high" if you're certain, "medium" if likely but not 100% sure, "low" if it's a guess
+2. The artist name (for classical recordings, the performer)
+3. For classical recordings, the composer whose music the album presents (for example "Fanny Mendelssohn Hensel"); otherwise an empty string
+4. Your confidence level: "high" if you're certain, "medium" if likely but not 100% sure, "low" if it's a guess
 
 CRITICAL INSTRUCTIONS:
-- Return ONLY valid JSON in this exact format: {"albumTitle": "...", "artistName": "...", "confidence": "high|medium|low"}
+- Return ONLY valid JSON in this exact format: {"albumTitle": "...", "artistName": "...", "composer": "...", "confidence": "high|medium|low"}
+- Keep any volume number in the album title (for example "Vol. 1")
 - Do NOT include any explanation or additional text
 - Use the EXACT album and artist names as they appear on streaming platforms
 - If you cannot identify the album, return: {"albumTitle": "Unknown", "artistName": "Unknown", "confidence": "low"}`;
@@ -944,9 +946,14 @@ CRITICAL INSTRUCTIONS:
       artistName: parsed.artistName,
       confidence: parsed.confidence as "high" | "medium" | "low",
     };
+    if (typeof parsed.composer === "string" && parsed.composer.trim()) {
+      result.composer = parsed.composer.trim();
+    }
 
     logger.debug(
-      `Album recognized: ${result.artistName} - ${result.albumTitle} ` + `(confidence: ${result.confidence})`
+      `Album recognized: ${result.artistName} - ${result.albumTitle}` +
+        (result.composer ? ` (composer: ${result.composer})` : "") +
+        ` (confidence: ${result.confidence})`
     );
 
     return result;
