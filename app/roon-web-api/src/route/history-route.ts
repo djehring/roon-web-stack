@@ -58,7 +58,7 @@ export async function registerHistoryRoutes(server: FastifyInstance, service: Hi
           !body.zoneId ||
           body.zoneId.length > 300 ||
           typeof body.action !== "string" ||
-          !["Play Now", "Play Next", "Queue"].includes(body.action)
+          !["Play Now", "Play Next", "Queue", "Play From Here"].includes(body.action)
         )
           throw new Error("Choose a playback action and room.");
         // Older installed clients may send the original wrapper path rather than

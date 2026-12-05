@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { roon } from "@infrastructure";
-import type { Item, List, QueueItem, RoonApiBrowseOptions } from "@model";
+import type { Item, List, QueueChange, QueueItem, RoonApiBrowseOptions, RoonApiTransport, Zone } from "@model";
 import type { CapsuleTrack } from "../ai-service/time-capsule";
 import { CinemaMusicPath, CinemaMusicStep, cinemaTrackLimit } from "./cinema-music-model";
 
@@ -44,7 +44,19 @@ export interface CinemaMusicPage {
   kind: "album" | "playlist" | "list" | "track";
   path: CinemaMusicPath;
   items: CinemaMusicItem[];
+  /** A track listed on an album, which can play the album from that track onwards. */
+  playsFromHere?: boolean;
 }
+
+interface Opened {
+  list: List;
+  items: Item[];
+  album?: List;
+  /** The level the last step was chosen from, and the row chosen there. */
+  parent?: { items: Item[]; item: Item };
+}
+
+const isAlbum = (items: Item[]) => items.some((item) => item.title === "Play Album");
 
 const searchAttempts = 4;
 const searchRetryMs = 200;
@@ -113,7 +125,7 @@ class MusicBrowser {
    * A search is therefore asked again before its music is reported as changed.
    * Other hierarchies answer consistently and fail at once.
    */
-  async open(): Promise<{ list: List; items: Item[]; album?: List }> {
+  async open(): Promise<Opened> {
     for (let attempt = 1; ; attempt++) {
       const retry = this.path.hierarchy === "search" && attempt < searchAttempts;
       try {
@@ -126,10 +138,11 @@ class MusicBrowser {
     }
   }
 
-  private async walk(): Promise<{ list: List; items: Item[]; album?: List }> {
+  private async walk(): Promise<Opened> {
     let list = await this.browse();
     let items = await this.load(list);
     let album: List | undefined;
+    let parent: Opened["parent"];
     for (const step of this.path.steps) {
       const matches = (item: Item) =>
         normalize(item.title) === normalize(step.title) &&
@@ -141,11 +154,12 @@ class MusicBrowser {
       const candidates = items.filter(matches);
       const item = atIndex && matches(atIndex) ? atIndex : candidates.length === 1 ? candidates[0] : undefined;
       if (!item) throw new MissingStep(step.title);
-      if (items.some((row) => row.title === "Play Album")) album = list;
+      if (isAlbum(items)) album = list;
+      parent = { items, item };
       list = await this.browse(item, step.input);
       items = await this.load(list);
     }
-    return { list, items, album };
+    return { list, items, album, parent };
   }
 }
 
@@ -182,7 +196,7 @@ async function openRecording(path: CinemaMusicPath, zoneId?: string) {
 }
 
 export async function browseCinemaMusic(path: CinemaMusicPath, zoneId?: string): Promise<CinemaMusicPage> {
-  const { list, items } = await new MusicBrowser(path, zoneId).open();
+  const { list, items, parent } = await new MusicBrowser(path, zoneId).open();
   const kind =
     list.hint === "action_list"
       ? "track"
@@ -196,6 +210,7 @@ export async function browseCinemaMusic(path: CinemaMusicPath, zoneId?: string):
     ...(list.subtitle ? { subtitle: list.subtitle } : {}),
     kind,
     path,
+    ...(kind === "track" && parent && isAlbum(parent.items) ? { playsFromHere: true } : {}),
     items:
       kind === "track"
         ? []
@@ -403,6 +418,7 @@ export async function findExactCinemaTrack(track: CapsuleTrack, zoneId: string):
 
 /** Fresh isolated resolution before an explicit user-requested playback action. */
 export async function performMusicAction(path: CinemaMusicPath, zoneId: string, action: string): Promise<void> {
+  if (action === "Play From Here") return playAlbumFromTrack(path, zoneId);
   if (!["Play Now", "Play Next", "Queue"].includes(action)) throw new Error("Unsupported music action.");
   const { browser, list, items } = await openRecording(path, zoneId);
   let actions = items;
@@ -421,4 +437,94 @@ export async function performMusicAction(path: CinemaMusicPath, zoneId: string, 
   if (!selected) throw new Error(`“${action}” is unavailable for this music.`);
   const result = await bounded(roon.browse({ ...browser.options, item_key: selected.item_key }));
   if (result.is_error) throw new Error(result.message || "Roon could not complete this action.");
+}
+
+/**
+ * Roon's extension API lists only Play Now, Add Next, Queue and Start Radio for
+ * an album's track; its Play From Here works on queue items. So play the whole
+ * album, then jump to the chosen track among the queue entries that it added.
+ */
+async function playAlbumFromTrack(path: CinemaMusicPath, zoneId: string): Promise<void> {
+  const { list, parent } = await new MusicBrowser(path, zoneId).open();
+  if (list.hint !== "action_list" || !parent || !isAlbum(parent.items))
+    throw new Error("Play From Here needs a track on an album.");
+  const tracks = parent.items.filter((item) => item.hint === "action_list" && !controlRow(item));
+  const position = tracks.indexOf(parent.item);
+  const title = normalize(trackTitle(parent.item.title));
+  const albumPath = { ...path, steps: path.steps.slice(0, -1) };
+
+  const core = await bounded(roon.server());
+  const transport = core.services.RoonApiTransport;
+  const zone = transport.zone_by_zone_id(zoneId);
+  if (!zone) throw new Error("Choose an available room.");
+  const queue = watchQueue(transport, zone, tracks.length + 20);
+  try {
+    const before = new Set((await bounded(queue.current())).map((item) => item.queue_item_id));
+    await performMusicAction(albumPath, zoneId, "Play Now");
+    const target = await bounded(
+      queue.until((items) => {
+        const added = items.filter((item) => !before.has(item.queue_item_id));
+        const matches = (item?: QueueItem) => !!item && normalize(item.three_line.line1) === title;
+        if (matches(added[position])) return added[position];
+        // Shuffle reorders the album, so look for the track's only copy instead.
+        const found = added.filter(matches);
+        if (found.length === 1) return found[0];
+        // Roon may title a queue entry differently from the album row.
+        const shuffled = transport.zone_by_zone_id(zoneId)?.settings?.shuffle ?? zone.settings?.shuffle;
+        return added.length >= tracks.length && !shuffled ? added[position] : undefined;
+      })
+    );
+    await bounded(transport.play_from_here(zone, String(target.queue_item_id)));
+  } finally {
+    queue.stop();
+  }
+}
+
+/** A temporary queue subscription that keeps Roon's changes applied in order. */
+function watchQueue(transport: RoonApiTransport, zone: Zone, size: number) {
+  let items: QueueItem[] | undefined;
+  let waiter: (() => void) | undefined;
+  let failure: Error | undefined;
+  const subscribe = transport.subscribe_queue.bind(transport) as unknown as (
+    ...args: Parameters<RoonApiTransport["subscribe_queue"]>
+  ) => { unsubscribe: () => void } | undefined;
+  const subscription = subscribe(zone, size, (status, body) => {
+    if (status === "Subscribed") items = body.items ?? [];
+    else if (status === "Changed" && items && body.changes) items = applyQueueChanges(items, body.changes);
+    else if (status === "Unsubscribed") failure = new Error("The room disconnected. Please retry.");
+    waiter?.();
+  });
+  const until = <T>(pick: (items: QueueItem[]) => T | undefined) =>
+    new Promise<T>((resolve, reject) => {
+      const check = () => {
+        if (failure) {
+          reject(failure);
+          return;
+        }
+        const found = items ? pick(items) : undefined;
+        if (found !== undefined) {
+          waiter = undefined;
+          resolve(found);
+        }
+      };
+      waiter = check;
+      check();
+    });
+  return {
+    current: () => until((current) => current),
+    until,
+    stop: () => {
+      waiter = undefined;
+      subscription?.unsubscribe();
+    },
+  };
+}
+
+export function applyQueueChanges(items: QueueItem[], changes: QueueChange[]): QueueItem[] {
+  const next = [...items];
+  for (const change of changes) {
+    if (change.operation === "remove") next.splice(change.index, change.count);
+    else next.splice(change.index, 0, ...change.items);
+  }
+  return next;
 }
