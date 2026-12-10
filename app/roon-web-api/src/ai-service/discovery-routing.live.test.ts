@@ -34,6 +34,10 @@ const golden: [string, Partial<DiscoveryIntent>][] = [
   ["Brandenburg concerto", { kind: "classical", mode: "albums", workScope: "collection", movementCount: 0 }],
   ["Brandenburg Concerto No. 3", { kind: "classical", mode: "albums", workScope: "single" }],
   ["Beethoven symphonies conducted by Karajan", { kind: "classical", workScope: "collection" }],
+  [
+    "Albums containing claude Debussy Reverie",
+    { kind: "classical", mode: "albums", workScope: "single", movementCount: 1 },
+  ],
   ["Peace Piece by Bill Evans", { kind: "tracks", limit: 1 }],
   ["Virginia Plain by Roxy Music", { kind: "tracks", limit: 1 }],
   ["upbeat sixties soul for a dinner party", { kind: "tracks" }],

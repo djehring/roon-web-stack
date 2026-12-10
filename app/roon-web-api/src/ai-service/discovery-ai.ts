@@ -169,7 +169,7 @@ Respect the explicit tracks/albums mode: albums mode means albums, or classical 
 - work/workAliases identifies the full composition; movement identifies an explicitly requested movement, otherwise empty. composer is separate, never a performer constraint.
 - workScope single is one composition, however many movements, variations, acts or songs it contains: Enigma Variations, Goldberg Variations, The Planets, an opera, a numbered Brandenburg Concerto No. 3, and Nimrod's parent work are all single.
 - workScope collection is several separately numbered or titled compositions requested together: unnumbered Brandenburg concerto or Brandenburg concertos, Beethoven symphonies, Mozart piano concertos. Preserve the collection's name in work.
-- movementCount is the known number of sections in a single complete work, or 0 if uncertain or for a collection. Whole Enigma Variations is the theme plus 14 variations: 15. Never invent a count, and never use the number of concertos, symphonies or other works in a collection.
+- movementCount is the known number of sections in a single complete work, or 0 if uncertain or for a collection. Whole Enigma Variations is the theme plus 14 variations: 15. A standalone piece in one movement, such as Debussy's Rêverie or Satie's Gymnopédie No. 1, is 1. Never invent a count, and never use the number of concertos, symphonies or other works in a collection.
 
 # classical and albums
 - terms contains 1 to 3 concise Roon catalogue queries and is never empty. For an artist's albums, the artist's name is the query. Leave out find me, latest and other instructions.

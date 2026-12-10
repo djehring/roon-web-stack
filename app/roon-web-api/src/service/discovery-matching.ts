@@ -47,9 +47,9 @@ export function workTracks(tracks: Track[], intent: DiscoveryIntent): Track[] {
 }
 export function completeWork(tracks: Track[], intent: DiscoveryIntent): boolean {
   if (!intent.work || intent.workScope === "collection") return false;
-  if (tracks.length < 2) return false;
   // An explicit count prevents excerpts and multiple performances in box sets
-  // from being offered as a single complete recording.
+  // from being offered as a single complete recording. A one-movement piece,
+  // such as Debussy's Rêverie, is complete in its one track.
   return intent.movementCount > 0 && tracks.length === intent.movementCount;
 }
 export function creditsMatch(requested: string[], listed: string): boolean {
