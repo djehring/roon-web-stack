@@ -125,6 +125,26 @@ test("album wrappers do not include other works in the complete-work selection",
   expect(completeWork([tracks[9]], intent)).toBe(false);
 });
 
+test("a one-movement piece is complete in its one track", () => {
+  const reverie = {
+    ...intent,
+    composer: "Claude Debussy",
+    work: "Rêverie",
+    workAliases: ["Reverie"],
+    movementCount: 1,
+  };
+  const track = {
+    track: "Rêverie, L. 68",
+    artist: "Claude Debussy, Jean-Yves Thibaudet",
+    album: "Debussy: Piano Works",
+  };
+  expect(workTracks([track, { ...track, track: "Arabesque No. 1" }], reverie)).toEqual([track]);
+  expect(completeWork([track], reverie)).toBe(true);
+  // Two performances on one album are not one complete recording, and an uncertain count proves nothing.
+  expect(completeWork([track, track], reverie)).toBe(false);
+  expect(completeWork([track], { ...reverie, movementCount: 0 })).toBe(false);
+});
+
 function brandenburgSetup(workScope: "single" | "collection" = "collection", mode: "albums" | "tracks" = "albums") {
   const album = "J.S. Bach: Brandenburg Concertos / Orchestral Suites";
   const albumPath = {
