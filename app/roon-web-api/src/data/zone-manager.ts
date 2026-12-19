@@ -112,29 +112,35 @@ class InternalZoneManager implements ZoneManager {
     return zoneRemoved.length > 0;
   };
 
+  // Like node-roon-api-transport, the latest 'zones_added' or 'zones_changed'
+  // entry replaces the zone whether or not it is already known. Grouping
+  // creates a zone that Roon can report as added again once it starts playing;
+  // ignoring that left the group stopped with nothing playing.
   private dispatchZonesAdded = (body: RoonApiTransportZones): boolean => {
     const zoneAdded = body.zones_added ?? [];
     for (const z of zoneAdded) {
-      if (this.initZone(z)) {
-        this.dispatch(z);
-      }
+      this.upsertZone(z);
     }
     return zoneAdded.length > 0;
   };
 
   private dispatchZonesChanged = (body: RoonApiTransportZones): boolean => {
     const zoneChanged = body.zones_changed ?? [];
-    let hasZoneChanged = false;
     for (const z of zoneChanged) {
-      const zd = this.zoneData.get(z.zone_id);
-      if (zd) {
-        hasZoneChanged = true;
-        zd.zone = z;
-        zd.displayName = z.display_name;
-        this.dispatch(zd.zone);
-      }
+      this.upsertZone(z);
     }
-    return hasZoneChanged;
+    return zoneChanged.length > 0;
+  };
+
+  private upsertZone = (z: Zone): void => {
+    const zd = this.zoneData.get(z.zone_id);
+    if (zd) {
+      zd.zone = z;
+      zd.displayName = z.display_name;
+    } else {
+      this.initZone(z);
+    }
+    this.dispatch(z);
   };
 
   private dispatchZonesSeeked = (body: RoonApiTransportZones): void => {
