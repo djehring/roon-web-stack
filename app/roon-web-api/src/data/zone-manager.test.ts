@@ -588,6 +588,67 @@ describe("zone-manager.ts test suite", () => {
     });
   });
 
+  it("zoneManager should ask the core for the current state of zones reported in 'zones_added' and publish it", async () => {
+    jest.useFakeTimers();
+    try {
+      const freshZone: Zone = { ...YET_ANOTHER_ZONE, state: "paused" };
+      const get_zones = jest.fn().mockResolvedValue({ zones: [ZONE, freshZone] });
+      (RoonApiTransport as unknown as { get_zones: jest.Mock }).get_zones = get_zones;
+      await zoneManager.start();
+      zoneListener(server, "Subscribed", {
+        zones: [ZONE, OTHER_ZONE],
+      });
+      zoneListener(server, "Changed", {
+        zones_added: [{ ...YET_ANOTHER_ZONE, state: "stopped" }],
+      });
+      expect(get_zones).not.toHaveBeenCalled();
+      await jest.advanceTimersByTimeAsync(2000);
+      expect(get_zones).toHaveBeenCalledTimes(1);
+      expect(dataConverterMock.toRoonSseMessage).toHaveBeenLastCalledWith(freshZone);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it("zoneManager should ask the core for the current state of a zone that seeks while it says it is not playing", async () => {
+    const stoppedZone: Zone = { ...ZONE, state: "stopped" };
+    const playingZone: Zone = { ...ZONE, state: "playing" };
+    const get_zones = jest.fn().mockResolvedValue({ zones: [playingZone, OTHER_ZONE] });
+    (RoonApiTransport as unknown as { get_zones: jest.Mock }).get_zones = get_zones;
+    await zoneManager.start();
+    zoneListener(server, "Subscribed", {
+      zones: [stoppedZone, OTHER_ZONE],
+    });
+    zoneListener(server, "Changed", {
+      zones_seek_changed: [{ zone_id: ZONE.zone_id, seek_position: 17, queue_time_remaining: 424 }],
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(get_zones).toHaveBeenCalledTimes(1);
+    expect(dataConverterMock.toRoonSseMessage).toHaveBeenLastCalledWith(playingZone);
+    zoneListener(server, "Changed", {
+      zones_seek_changed: [{ zone_id: ZONE.zone_id, seek_position: 18, queue_time_remaining: 423 }],
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(get_zones).toHaveBeenCalledTimes(1);
+  });
+
+  it("zoneManager should stop asking the core about a zone that still says it is not playing after 5 refreshes", async () => {
+    const stoppedZone: Zone = { ...ZONE, state: "stopped" };
+    const get_zones = jest.fn().mockResolvedValue({ zones: [stoppedZone, OTHER_ZONE] });
+    (RoonApiTransport as unknown as { get_zones: jest.Mock }).get_zones = get_zones;
+    await zoneManager.start();
+    zoneListener(server, "Subscribed", {
+      zones: [stoppedZone, OTHER_ZONE],
+    });
+    for (let seek_position = 1; seek_position <= 8; seek_position++) {
+      zoneListener(server, "Changed", {
+        zones_seek_changed: [{ zone_id: ZONE.zone_id, seek_position, queue_time_remaining: 424 }],
+      });
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    expect(get_zones).toHaveBeenCalledTimes(5);
+  });
+
   it("zoneManager should handle gracefully 'Changed' zone events containing 'zones_seek_changed' about an unknown zone", async () => {
     await zoneManager.start();
     zoneListener(server, "Subscribed", {
