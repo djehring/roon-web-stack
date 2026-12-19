@@ -20,6 +20,9 @@ import {
   ZoneManager,
 } from "@model";
 
+const MAX_STALE_ZONE_REFRESHES = 5;
+const ADDED_ZONE_REFRESH_DELAY_MS = 2000;
+
 interface ZoneData {
   backup?: {
     zone?: Zone;
@@ -34,6 +37,11 @@ class InternalZoneManager implements ZoneManager {
   private readonly zoneData: Map<string, ZoneData>;
   private _state: RoonState;
   private readonly roonEventSource: Subject<RoonSseMessage>;
+  // zone_id -> number of refreshes asked of the core since the zone last
+  // reported itself through zones_added / zones_changed
+  private readonly staleZoneRefreshes = new Map<string, number>();
+  private staleZoneRefreshInFlight = false;
+  private readonly addedZoneRefreshTimers = new Set<NodeJS.Timeout>();
 
   constructor() {
     this._state = RoonState.STARTING;
@@ -112,29 +120,39 @@ class InternalZoneManager implements ZoneManager {
     return zoneRemoved.length > 0;
   };
 
+  // Like node-roon-api-transport, the latest 'zones_added' or 'zones_changed'
+  // entry replaces the zone whether or not it is already known. Grouping
+  // creates a zone that Roon can report as added again once it starts playing;
+  // ignoring that left the group stopped with nothing playing.
   private dispatchZonesAdded = (body: RoonApiTransportZones): boolean => {
     const zoneAdded = body.zones_added ?? [];
     for (const z of zoneAdded) {
-      if (this.initZone(z)) {
-        this.dispatch(z);
-      }
+      this.upsertZone(z);
+    }
+    if (zoneAdded.length > 0) {
+      this.scheduleAddedZoneRefresh(zoneAdded.map((z) => z.zone_id));
     }
     return zoneAdded.length > 0;
   };
 
   private dispatchZonesChanged = (body: RoonApiTransportZones): boolean => {
     const zoneChanged = body.zones_changed ?? [];
-    let hasZoneChanged = false;
     for (const z of zoneChanged) {
-      const zd = this.zoneData.get(z.zone_id);
-      if (zd) {
-        hasZoneChanged = true;
-        zd.zone = z;
-        zd.displayName = z.display_name;
-        this.dispatch(zd.zone);
-      }
+      this.upsertZone(z);
     }
-    return hasZoneChanged;
+    return zoneChanged.length > 0;
+  };
+
+  private upsertZone = (z: Zone): void => {
+    this.staleZoneRefreshes.delete(z.zone_id);
+    const zd = this.zoneData.get(z.zone_id);
+    if (zd) {
+      zd.zone = z;
+      zd.displayName = z.display_name;
+    } else {
+      this.initZone(z);
+    }
+    this.dispatch(z);
   };
 
   private dispatchZonesSeeked = (body: RoonApiTransportZones): void => {
@@ -154,8 +172,60 @@ class InternalZoneManager implements ZoneManager {
         }
         zd.zone = updatedZone;
         this.dispatch(zd.zone);
+        if (updatedZone.state !== "playing" && zs.seek_position !== undefined) {
+          this.refreshStaleZone(zs.zone_id);
+        }
       }
     }
+  };
+
+  // When rooms are grouped or split, Roon reports each new zone through
+  // 'zones_added' as stopped with nothing playing and does not follow up with
+  // a 'zones_changed': a playing zone only sends seek updates, and a room left
+  // holding the stopped track sends nothing. So ask the core for the current
+  // state of every added zone shortly after it appears, and again whenever a
+  // zone ticks forward while it says it is not playing.
+  private readonly scheduleAddedZoneRefresh = (zoneIds: string[]): void => {
+    const timer = setTimeout(() => {
+      this.addedZoneRefreshTimers.delete(timer);
+      void this.refreshZones(zoneIds);
+    }, ADDED_ZONE_REFRESH_DELAY_MS);
+    this.addedZoneRefreshTimers.add(timer);
+  };
+
+  private readonly refreshStaleZone = (zone_id: string): void => {
+    const attempts = this.staleZoneRefreshes.get(zone_id) ?? 0;
+    if (this.staleZoneRefreshInFlight || attempts >= MAX_STALE_ZONE_REFRESHES) {
+      return;
+    }
+    this.staleZoneRefreshes.set(zone_id, attempts + 1);
+    this.staleZoneRefreshInFlight = true;
+    void this.refreshZones([zone_id]).finally(() => {
+      this.staleZoneRefreshInFlight = false;
+    });
+  };
+
+  private readonly refreshZones = (zoneIds: string[]): Promise<void> => {
+    return Promise.resolve()
+      .then(() => roon.server())
+      .then((core) => core.services.RoonApiTransport.get_zones())
+      .then((body) => {
+        for (const zone_id of zoneIds) {
+          const fresh = body.zones?.find((z) => z.zone_id === zone_id);
+          const zd = this.zoneData.get(zone_id);
+          if (fresh && zd) {
+            zd.zone = fresh;
+            zd.displayName = fresh.display_name;
+            this.dispatch(fresh);
+            if (fresh.state === "playing") {
+              this.staleZoneRefreshes.delete(zone_id);
+            }
+          }
+        }
+      })
+      .catch((err: unknown) => {
+        logger.warn(err, "could not refresh zones %s", zoneIds.join(","));
+      });
   };
 
   private serverPairedFactory = (resolve: () => void): ServerListener => {
@@ -261,6 +331,10 @@ class InternalZoneManager implements ZoneManager {
   };
 
   stop = (): void => {
+    this.addedZoneRefreshTimers.forEach((timer) => {
+      clearTimeout(timer);
+    });
+    this.addedZoneRefreshTimers.clear();
     roon.offZones(this.zoneListener);
     roon.offOutputs(this.outputListener);
     this.zoneData.forEach((zoneData: ZoneData) => {

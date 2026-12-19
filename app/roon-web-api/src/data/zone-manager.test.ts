@@ -309,7 +309,7 @@ describe("zone-manager.ts test suite", () => {
     expect(states).toHaveLength(3);
   });
 
-  it("zoneManager gracefully ignore an already known zone presents in 'zones_added' in 'Changed' roon zone events in its managed zones and not republish its state", async () => {
+  it("zoneManager should replace an already known zone present in 'zones_added' in 'Changed' roon zone events and republish it", async () => {
     await zoneManager.start();
     zoneListener(server, "Subscribed", {
       zones: [ZONE, OTHER_ZONE],
@@ -322,8 +322,9 @@ describe("zone-manager.ts test suite", () => {
       }
     });
     expect(states).toHaveLength(2);
+    const regroupedOtherZone: Zone = { ...OTHER_ZONE, display_name: "Other + 1" };
     zoneListener(server, "Changed", {
-      zones_added: [OTHER_ZONE],
+      zones_added: [regroupedOtherZone],
     });
     const zds = zoneManager.zones();
     expect(zds).toHaveLength(2);
@@ -334,10 +335,10 @@ describe("zone-manager.ts test suite", () => {
       },
       {
         zone_id: OTHER_ZONE.zone_id,
-        display_name: OTHER_ZONE.display_name,
+        display_name: "Other + 1",
       },
     ]);
-    expect(states).toHaveLength(2);
+    expect(states).toHaveLength(3);
   });
 
   it("zoneManager should remove zones from 'zones_removed' in 'Changed' roon zone events from its managed zones", async () => {
@@ -462,7 +463,7 @@ describe("zone-manager.ts test suite", () => {
     ]);
   });
 
-  it("zoneManager should gracefully handle a 'Changed' zone event containing an unknown zone", async () => {
+  it("zoneManager should add an unknown zone present in 'zones_changed' in 'Changed' roon zone events and publish it", async () => {
     await zoneManager.start();
     const messages: RoonSseMessage[] = [];
     zoneManager.events().subscribe((m) => messages.push(m));
@@ -478,67 +479,20 @@ describe("zone-manager.ts test suite", () => {
         ZONE,
       ],
     });
-    expect(messages).toHaveLength(5);
-    expect(messages).toEqual([
+    expect(zoneManager.zones()).toEqual([
       {
-        event: "state",
-        data: {
-          state: RoonState.SYNCING,
-          zones: [],
-          outputs: [],
-        },
+        zone_id: ZONE.zone_id,
+        display_name: ZONE.display_name,
       },
       {
-        event: "state",
-        data: {
-          state: RoonState.SYNC,
-          zones: [
-            {
-              display_name: ZONE.display_name,
-              zone_id: ZONE.zone_id,
-            },
-          ],
-          outputs: [
-            {
-              display_name: ZONE.outputs[0].display_name,
-              zone_id: ZONE.zone_id,
-              output_id: ZONE.outputs[0].output_id,
-            },
-            {
-              display_name: ZONE.outputs[1].display_name,
-              zone_id: ZONE.zone_id,
-              output_id: ZONE.outputs[1].output_id,
-            },
-          ],
-        },
-      },
-      ZONE_MESSAGE,
-      ZONE_MESSAGE,
-      {
-        event: "state",
-        data: {
-          state: RoonState.SYNC,
-          zones: [
-            {
-              display_name: ZONE.display_name,
-              zone_id: ZONE.zone_id,
-            },
-          ],
-          outputs: [
-            {
-              display_name: ZONE.outputs[0].display_name,
-              zone_id: ZONE.zone_id,
-              output_id: ZONE.outputs[0].output_id,
-            },
-            {
-              display_name: ZONE.outputs[1].display_name,
-              zone_id: ZONE.zone_id,
-              output_id: ZONE.outputs[1].output_id,
-            },
-          ],
-        },
+        zone_id: "unknown_zone_id",
+        display_name: ZONE.display_name,
       },
     ]);
+    expect(messages.filter((m) => m.event === "zone")).toHaveLength(3);
+    const lastMessage = messages[messages.length - 1];
+    expect(lastMessage.event).toEqual("state");
+    expect((lastMessage.data as ApiState).zones).toHaveLength(2);
   });
 
   it("zoneManager#events should return an Observable forwarding 'zones_seek_changed' from 'Changed' roon zone events as RoonSseMessage", async () => {
@@ -632,6 +586,67 @@ describe("zone-manager.ts test suite", () => {
         seek_position: 420,
       },
     });
+  });
+
+  it("zoneManager should ask the core for the current state of zones reported in 'zones_added' and publish it", async () => {
+    jest.useFakeTimers();
+    try {
+      const freshZone: Zone = { ...YET_ANOTHER_ZONE, state: "paused" };
+      const get_zones = jest.fn().mockResolvedValue({ zones: [ZONE, freshZone] });
+      (RoonApiTransport as unknown as { get_zones: jest.Mock }).get_zones = get_zones;
+      await zoneManager.start();
+      zoneListener(server, "Subscribed", {
+        zones: [ZONE, OTHER_ZONE],
+      });
+      zoneListener(server, "Changed", {
+        zones_added: [{ ...YET_ANOTHER_ZONE, state: "stopped" }],
+      });
+      expect(get_zones).not.toHaveBeenCalled();
+      await jest.advanceTimersByTimeAsync(2000);
+      expect(get_zones).toHaveBeenCalledTimes(1);
+      expect(dataConverterMock.toRoonSseMessage).toHaveBeenLastCalledWith(freshZone);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it("zoneManager should ask the core for the current state of a zone that seeks while it says it is not playing", async () => {
+    const stoppedZone: Zone = { ...ZONE, state: "stopped" };
+    const playingZone: Zone = { ...ZONE, state: "playing" };
+    const get_zones = jest.fn().mockResolvedValue({ zones: [playingZone, OTHER_ZONE] });
+    (RoonApiTransport as unknown as { get_zones: jest.Mock }).get_zones = get_zones;
+    await zoneManager.start();
+    zoneListener(server, "Subscribed", {
+      zones: [stoppedZone, OTHER_ZONE],
+    });
+    zoneListener(server, "Changed", {
+      zones_seek_changed: [{ zone_id: ZONE.zone_id, seek_position: 17, queue_time_remaining: 424 }],
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(get_zones).toHaveBeenCalledTimes(1);
+    expect(dataConverterMock.toRoonSseMessage).toHaveBeenLastCalledWith(playingZone);
+    zoneListener(server, "Changed", {
+      zones_seek_changed: [{ zone_id: ZONE.zone_id, seek_position: 18, queue_time_remaining: 423 }],
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(get_zones).toHaveBeenCalledTimes(1);
+  });
+
+  it("zoneManager should stop asking the core about a zone that still says it is not playing after 5 refreshes", async () => {
+    const stoppedZone: Zone = { ...ZONE, state: "stopped" };
+    const get_zones = jest.fn().mockResolvedValue({ zones: [stoppedZone, OTHER_ZONE] });
+    (RoonApiTransport as unknown as { get_zones: jest.Mock }).get_zones = get_zones;
+    await zoneManager.start();
+    zoneListener(server, "Subscribed", {
+      zones: [stoppedZone, OTHER_ZONE],
+    });
+    for (let seek_position = 1; seek_position <= 8; seek_position++) {
+      zoneListener(server, "Changed", {
+        zones_seek_changed: [{ zone_id: ZONE.zone_id, seek_position, queue_time_remaining: 424 }],
+      });
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    expect(get_zones).toHaveBeenCalledTimes(5);
   });
 
   it("zoneManager should handle gracefully 'Changed' zone events containing 'zones_seek_changed' about an unknown zone", async () => {
